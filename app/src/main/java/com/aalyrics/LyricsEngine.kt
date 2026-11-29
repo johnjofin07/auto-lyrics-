@@ -6,13 +6,11 @@ import android.media.session.PlaybackState
 import android.os.SystemClock
 import android.util.Log
 import com.aalyrics.lyrics.InstrumentalBreaks
-import com.aalyrics.lyrics.LrcLibHttpException
 import com.aalyrics.lyrics.LrcParser
 import com.aalyrics.lyrics.Lyrics
 import com.aalyrics.lyrics.LyricsRepository
 import com.aalyrics.lyrics.SyncSettings
 import com.aalyrics.source.NowPlayingTracker
-import com.aalyrics.source.Upcoming
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -37,13 +35,6 @@ object LyricsEngine {
     private const val RETRY_DELAY_MS = 15_000L
     private const val MAX_ATTEMPTS = 3
     private const val MAX_OFFSET_MS = 30_000L
-
-    /** How many upcoming queue songs to fetch ahead, for stretches without signal. */
-    private const val PREFETCH_COUNT = 5
-    /** Gap between prefetch requests; LRCLIB answers 503 to rapid bursts. */
-    private const val PREFETCH_GAP_MS = 2_500L
-    /** Let the playing song's own lookup go first after a track change. */
-    private const val PREFETCH_START_DELAY_MS = 4_000L
 
     data class Track(val title: String, val artist: String, val durationMs: Long)
 
@@ -92,7 +83,10 @@ object LyricsEngine {
     // Anything unexpected is logged instead of taking the whole app (and the car screen) down.
     private val scope = MainScope() + CrashLog.handler
     private val _display = MutableStateFlow(Display())
-    val display: StateFlow<Display> = _display.asStateFlow()
+    /** Original text remains available to the editor; only presentation is romanized. */
+    val originalDisplay: StateFlow<Display> = _display.asStateFlow()
+    private val _presented = MutableStateFlow(Display())
+    val display: StateFlow<Display> = _presented.asStateFlow()
     private var started = false
     private lateinit var settings: SyncSettings
     /** Shared with the tap-to-sync editor, which saves the user's own lyrics through it. */
@@ -104,15 +98,28 @@ object LyricsEngine {
     fun start(context: Context) {
         if (started) return
         started = true
+        AppSettings.load(context)
         CrashLog.install(context)
         val repo = LyricsRepository(context.applicationContext)
         repository = repo
         settings = SyncSettings(context.applicationContext)
 
         scope.launch {
-            NowPlayingTracker.state
-                .map { it.metadata?.toTrack() }
-                .distinctUntilChanged { a, b -> a?.title == b?.title && a?.artist == b?.artist }
+            combine(_display, AppSettings.englishLetters, ::Pair).collectLatest { (raw, englishLetters) ->
+                val shown = withContext(Dispatchers.Default) {
+                    val ready = raw.status as? Status.Ready
+                    if (ready == null) raw else raw.copy(status = Status.Ready(
+                        com.aalyrics.lyrics.OnDeviceRomanization.lyrics.lyrics(ready.lyrics, englishLetters)
+                    ))
+                }
+                _presented.value = shown
+            }
+        }
+
+        scope.launch {
+            combine(NowPlayingTracker.state.map { it.metadata?.toTrack() }
+                .distinctUntilChanged { a, b -> a?.title == b?.title && a?.artist == b?.artist },
+                AppSettings.onlineLyrics) { track, _ -> track }
                 .collectLatest { track ->
                     if (track == null) {
                         _display.value = Display()
@@ -128,6 +135,8 @@ object LyricsEngine {
                         foregroundLookup = true
                         val status = try {
                             Status.Ready(repo.find(latest.title, latest.artist, latest.durationMs).withBreaks())
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Status.Failed(e.message ?: "Network error")
                         } finally {
@@ -140,7 +149,7 @@ object LyricsEngine {
                 }
         }
 
-        scope.launch { prefetchUpcoming(repo) }
+        // Only the current allowed track is looked up; queued tracks stay on the phone.
 
         scope.launch {
             combine(
@@ -150,48 +159,6 @@ object LyricsEngine {
                 ::Triple,
             ).collectLatest { (playback, status, offset) -> followLines(playback, status, offset) }
         }
-    }
-
-    /**
-     * Keeps lyrics for the next few queued songs on the phone, so they still show where there's
-     * no signal. Paced and backed off politely; restarts whenever the queue or song changes.
-     */
-    private suspend fun prefetchUpcoming(repo: LyricsRepository) {
-        NowPlayingTracker.state
-            .map { Upcoming.next(it.queue, it.playback?.activeQueueItemId ?: -1L, PREFETCH_COUNT) }
-            .distinctUntilChanged()
-            .collectLatest { upcoming ->
-                if (upcoming.isEmpty()) return@collectLatest
-                delay(PREFETCH_START_DELAY_MS)
-                for (track in upcoming) {
-                    var attempts = 0
-                    while (true) {
-                        while (foregroundLookup) delay(500)
-                        val usedNetwork = try {
-                            withContext(Dispatchers.IO) { repo.prefetch(track.title, track.artist) }
-                        } catch (e: LrcLibHttpException) {
-                            if (!e.isRateLimit || ++attempts > 2) break
-                            Log.d(PREFETCH_TAG, "rate limited, waiting ${e.retryAfterSec ?: 30}s")
-                            delay(((e.retryAfterSec ?: 30).coerceIn(2, 60)) * 1000L)
-                            continue
-                        } catch (e: IOException) {
-                            Log.d(PREFETCH_TAG, "offline, stopping until the queue changes")
-                            return@collectLatest
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            // Prefetching is a nice-to-have: never let it break the app.
-                            CrashLog.record("prefetch", e)
-                            return@collectLatest
-                        }
-                        if (usedNetwork) {
-                            Log.d(PREFETCH_TAG, "fetched ahead: ${track.title} / ${track.artist}")
-                            delay(PREFETCH_GAP_MS)
-                        }
-                        break
-                    }
-                }
-            }
     }
 
     /** Shifts the current song's lyrics; positive shows them earlier. Saved for next time. */
@@ -208,10 +175,12 @@ object LyricsEngine {
         scope.launch {
             val status = try {
                 Status.Ready(repository.find(track.title, track.artist, track.durationMs).withBreaks())
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Status.Failed(e.message ?: "Network error")
             }
-            _display.update { it.copy(status = status, lineIndex = -1) }
+            _display.update { if (it.track == track) it.copy(status = status, lineIndex = -1) else it }
         }
     }
 

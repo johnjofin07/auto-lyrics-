@@ -25,6 +25,7 @@ class YouTubeMusicLyrics {
     }
 
     fun find(title: String, artist: String, durationMs: Long): Result? {
+        if (!com.aalyrics.AppSettings.onlineLyrics.value) throw IOException("Online lyrics are disabled")
         val query = TrackCleaner.queries(title, artist).firstOrNull() ?: return null
         val rows = search("${query.title} ${query.artist}".trim())
         val row = pickBest(rows, query.title, query.artist, durationMs) ?: return null
@@ -78,6 +79,7 @@ class YouTubeMusicLyrics {
     }
 
     private fun post(endpoint: String, body: JSONObject, client: JSONObject, userAgent: String): JSONObject {
+        if (!com.aalyrics.AppSettings.onlineLyrics.value) throw IOException("Online lyrics are disabled")
         val conn = URL("$BASE$endpoint?prettyPrint=false").openConnection() as HttpURLConnection
         conn.connectTimeout = 8_000
         conn.readTimeout = 8_000

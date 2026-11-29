@@ -7,18 +7,17 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.aalyrics.view"
-        minSdk = 26
+        applicationId = "com.jofin.lyricsauto"
+        minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.0.7"
+        versionCode = 8
+        versionName = "0.2.4"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Personal sideload build: sign release with the debug key.
-            signingConfig = signingConfigs.getByName("debug")
+            // Release signing happens locally with a private key outside the repository.
         }
     }
 
@@ -41,4 +40,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
+    // Test-only ICU reference implementation; APK uses Android's bundled ICU.
+    testImplementation("com.ibm.icu:icu4j:76.1")
 }

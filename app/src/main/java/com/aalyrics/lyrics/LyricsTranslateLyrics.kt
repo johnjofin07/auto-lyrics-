@@ -30,13 +30,16 @@ class LyricsTranslateLyrics {
     /** Lyrics from a song page the user pasted into the editor; null for other sites. */
     fun fromUrl(url: String): String? {
         val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return null
+        if (parsed.protocol != "https" || parsed.userInfo != null || parsed.port !in listOf(-1, 443)) return null
         if (parsed.host.removePrefix("www.") != "lyricstranslate.com") return null
         return parseSongText(get(parsed.toString()) ?: return null)
     }
 
     /** Page HTML, or null for 404. */
     private fun get(url: String): String? {
+        if (!com.aalyrics.AppSettings.onlineLyrics.value) throw IOException("Online lyrics are disabled")
         val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
         conn.connectTimeout = 8_000
         conn.readTimeout = 8_000
         conn.setRequestProperty("User-Agent", USER_AGENT)

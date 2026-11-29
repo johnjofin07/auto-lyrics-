@@ -57,6 +57,7 @@ class LrcLibClient(private val baseUrl: String = "https://lrclib.net") {
             artistName?.takeIf { it.isNotBlank() }?.let { add("artist_name" to it) }
         }
         val qs = params.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
+        if (!com.aalyrics.AppSettings.onlineLyrics.value) throw IOException("Online lyrics are disabled")
         val conn = URL("$baseUrl/api/search?$qs").openConnection() as HttpURLConnection
         conn.connectTimeout = 8_000
         conn.readTimeout = 8_000

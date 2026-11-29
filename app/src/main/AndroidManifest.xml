@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
     <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -11,15 +11,23 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+
+
+    <!-- Explicitly strip legacy SDK permissions from the merged APK. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
+
+    <!-- Only expose the app targeted by the artwork shortcut to package lookup. -->
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
+        <package android:name="com.google.android.apps.youtube.music" />
     </queries>
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
+        android:usesCleartextTraffic="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.SevenXLyrics">
 
@@ -61,27 +69,6 @@
             </intent-filter>
         </service>
 
-        <!-- 7x Browser: a second icon in the car's app grid from the same install. -->
-        <service
-            android:name=".car.browser.BrowserCarService"
-            android:exported="true"
-            android:icon="@drawable/ic_browser"
-            android:label="@string/browser_name">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION" />
-                <category android:name="com.google.android.gms.car.category.CATEGORY_PROJECTION_OEM" />
-            </intent-filter>
-        </service>
-        <receiver
-            android:name=".car.browser.BrowserInputReceiver"
-            android:exported="false" />
-        <!-- Voice search in 7x Browser uses the system speech recognizer. -->
-        <!-- Daily check for a newer release on GitHub. -->
-        <service
-            android:name=".update.UpdateJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- Keeps the app from being frozen while the car shows Lyrics View. -->
         <service
             android:name=".car.CarKeepAliveService"
@@ -104,11 +91,19 @@
 
         <activity
             android:name=".SyncEditorActivity"
+            android:theme="@style/Theme.LyricsPlayer"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".PlayerActivity"
+            android:theme="@style/Theme.LyricsPlayer"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

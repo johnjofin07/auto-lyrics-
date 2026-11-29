@@ -50,7 +50,7 @@ class SyncEditorActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val track = LyricsEngine.display.value.track
+        val track = LyricsEngine.originalDisplay.value.track
         if (track == null) {
             Toast.makeText(this, R.string.sync_editor_no_song, Toast.LENGTH_LONG).show()
             finish()
@@ -65,7 +65,7 @@ class SyncEditorActivity : ComponentActivity() {
     /** Unsynced text from a source, else the text of whatever synced lyrics exist. */
     private fun initialText(): String {
         LyricsEngine.repository.plainTextFor(title, artist)?.let { return it.trim() }
-        val ready = (LyricsEngine.display.value.status as? LyricsEngine.Status.Ready)?.lyrics
+        val ready = (LyricsEngine.originalDisplay.value.status as? LyricsEngine.Status.Ready)?.lyrics
         return when (ready) {
             is Lyrics.Plain -> ready.text.trim()
             is Lyrics.Synced -> ready.lines.map { it.text }.filter { it.isNotBlank() }.joinToString("\n")
@@ -169,6 +169,12 @@ class SyncEditorActivity : ComponentActivity() {
             setPadding((24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt(), (24 * dp).toInt())
             fitsSystemWindows = true
         }
+        root.background = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            intArrayOf(androidx.core.graphics.ColorUtils.blendARGB(com.aalyrics.phone.PlayerAppearance.accent, android.graphics.Color.BLACK, .85f), 0xFF101217.toInt()))
+        root.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+            text = "← Now playing"; isAllCaps = false; setOnClickListener { finish() }
+        })
         root.addView(text(13f, alpha = 0.6f).apply { setText(R.string.sync_editor_title) })
         root.addView(text(20f, bold = true).apply { setText("$title · $artist") })
 

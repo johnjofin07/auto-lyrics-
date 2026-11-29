@@ -1,5 +1,6 @@
 package com.aalyrics.car
 
+import com.aalyrics.source.wantsToPlay
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
@@ -33,6 +34,7 @@ import androidx.core.content.edit
 import androidx.core.graphics.ColorUtils
 import androidx.core.graphics.PathParser
 import androidx.core.graphics.scale
+import com.aalyrics.AppSettings
 import com.aalyrics.CrashLog
 import com.aalyrics.LyricsEngine
 import com.aalyrics.R
@@ -59,14 +61,64 @@ import kotlin.math.sin
  *   0:42 ───────●────── 3:15        (centred footer)
  *        ⏮   ( ▶ )   ⏭
  */
-class LyricsRenderer(context: Context) : SurfaceCallback {
+class LyricsRenderer(context: Context, private val externalArtworkPanel: Boolean = false) : SurfaceCallback {
     enum class Control { PREVIOUS, PLAY_PAUSE, NEXT, LIKE, DISLIKE, SHUFFLE, REPEAT, EARLIER, LATER, RESET, DONE, ADJUST, DISMISS, VIDEO }
 
     /** Called when one of the footer buttons is tapped. */
+    var onPaletteChanged: ((CoverTones.Tones) -> Unit)? = null
+    var onFullscreenTransportChanged: ((Boolean) -> Unit)? = null
+    private var fullscreenTransportVisible = false
+    private val hideFullscreenTransport = Runnable {
+        fullscreenTransportVisible = false
+        if (lyricsOnly) controlBounds.remove(Control.PLAY_PAUSE)
+        onFullscreenTransportChanged?.invoke(false)
+        requestFrame()
+    }
+
+    /** A reveal never invokes playback; a separate tap on the visible button does. */
+    fun revealFullscreenTransport() {
+        if (!lyricsOnly) return
+        if (!fullscreenTransportVisible) {
+            fullscreenTransportVisible = true
+            onFullscreenTransportChanged?.invoke(true)
+        }
+        main.removeCallbacks(hideFullscreenTransport)
+        main.postDelayed(hideFullscreenTransport, 4_000L)
+        requestFrame()
+    }
+
+    var onFullscreenChanged: ((Boolean) -> Unit)? = null
+    var lyricsOnly = false
+        private set
+    private var fullscreenBounds: RectF? = null
+    private var ignoreClicksUntil = 0L
+
+    fun setLyricsOnly(enabled: Boolean) {
+        if (lyricsOnly == enabled) return
+        lyricsOnly = enabled
+        main.removeCallbacks(hideFullscreenTransport)
+        fullscreenTransportVisible = false
+        onFullscreenTransportChanged?.invoke(false)
+        // Consume rapid repeat taps; never let the same gesture fall through to a lyric seek.
+        ignoreClicksUntil = SystemClock.uptimeMillis() + 500
+        lineHits.clear()
+        controlBounds.clear()
+        progressBounds = null
+        fullscreenBounds = null
+        layoutWidth = -1
+        scroll = Float.NaN
+        manualOffset = 0f
+        flingVelocity = 0f
+        onFullscreenChanged?.invoke(enabled)
+        requestFrame()
+    }
+
     var onControl: ((Control) -> Unit)? = null
 
     /** Called with a position in ms when the progress bar is tapped. */
     var onSeek: ((Long) -> Unit)? = null
+    /** Lyric taps explicitly seek AND play; timeline scrubbing only seeks. */
+    var onLyricSeek: ((Long) -> Unit)? = null
 
     /**
      * Called when the surface stopped accepting frames without the host saying so (seen after
@@ -267,6 +319,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
     }
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
+        if (this.visibleArea == visibleArea) return
         Log.i(TAG, "visible area $visibleArea (surface ${surfaceWidth}x$surfaceHeight)")
         this.visibleArea = Rect(visibleArea)
         requestFrame()
@@ -282,6 +335,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
     fun isOverLyrics(x: Float, y: Float) = lyricsBounds?.contains(x, y) == true
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
+        revealFullscreenTransport()
         if (rows.isEmpty()) return
         manualOffset += distanceY
         flingVelocity = 0f
@@ -308,7 +362,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         // Land just before the line so it's heard from its start (lines show LEAD_MS early).
         val target = (lineStart - offsetMs - LyricsEngine.LEAD_MS + 30).coerceIn(0L, max(durationMs, 0L))
         seekOverride = target to SystemClock.elapsedRealtime()
-        onSeek?.invoke(target)
+        onLyricSeek?.invoke(target)
         manualOffset = 0f
         flingVelocity = 0f
         browseUntil = 0L
@@ -316,6 +370,12 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
     }
 
     override fun onClick(x: Float, y: Float) {
+        if (SystemClock.uptimeMillis() < ignoreClicksUntil) return
+        revealFullscreenTransport()
+        if (fullscreenBounds?.contains(x, y) == true) {
+            setLyricsOnly(!lyricsOnly)
+            return
+        }
         progressBounds?.takeIf { it.contains(x, y) && durationMs > 0 }?.let { bar ->
             val t = ((x - progressLeft) / progressWidth).coerceIn(0f, 1f)
             val target = ((if (progressFlipped) 1f - t else t) * durationMs).toLong()
@@ -363,6 +423,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         main.removeCallbacks(exitSyncMode)
         main.removeCallbacks(endBrowse)
+        main.removeCallbacks(hideFullscreenTransport)
         worker.shutdownNow()
         frameHandler.removeCallbacks(frameRunnable)
         frameHandler.removeCallbacks(watchdog)
@@ -453,7 +514,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         is LyricsEngine.Status.Ready -> when (s.lyrics) {
             is Lyrics.Plain -> res.getString(R.string.view_unsynced)
             Lyrics.Instrumental -> res.getString(R.string.view_instrumental)
-            Lyrics.NotFound -> res.getString(R.string.view_not_found)
+            Lyrics.NotFound -> res.getString(if (AppSettings.onlineLyrics.value) R.string.view_not_found else R.string.online_lyrics_off)
             is Lyrics.Synced -> ""
         }
     }
@@ -497,6 +558,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
     }.getOrDefault(CoverTones.NEUTRAL)
 
     private fun setTones(tones: CoverTones.Tones) {
+        onPaletteChanged?.invoke(tones)
         if (tones == toneTo && toneFade >= 1f) return
         toneFrom = CoverTones.Tones(toneLight, toneOnLight)
         toneTo = tones
@@ -576,7 +638,8 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         frameHandler.removeCallbacks(frameRunnable)
         frameScheduled = true
         frameDelayed = false
-        frameHandler.post(frameRunnable)
+        if (externalArtworkPanel) frameHandler.postDelayed(frameRunnable, 16L)
+        else frameHandler.post(frameRunnable)
     }
 
     private fun requestFrameDelayed(delayMs: Long) {
@@ -644,10 +707,10 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
             waveRect != null && sweepRect != null -> Rect(waveRect).apply { union(sweepRect!!) }
             else -> (waveRect ?: sweepRect)?.let { Rect(it) }
         }
-        val fullFrame = needsFullFrame || driftDue || partialRegion == null
+        val fullFrame = externalArtworkPanel || needsFullFrame || driftDue || partialRegion == null
         val dirty = if (fullFrame) null else partialRegion
         val canvas = try {
-            s.lockCanvas(dirty)
+            if (externalArtworkPanel) s.lockHardwareCanvas() else s.lockCanvas(dirty)
         } catch (e: Exception) {
             if (lockFailures == 0) Log.w(TAG, "lockCanvas failed, retrying", e)
             if (++lockFailures >= MAX_LOCK_FAILURES) {
@@ -672,11 +735,16 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
             controlBounds.clear() // re-registered by whatever is drawn this frame
             progressBounds = null
             waveRect = null
-            if (isWide(area, u)) {
+            fullscreenBounds = null
+            if (lyricsOnly) {
+                val top = area.top + 64 * u
+                if (message != null || rows.isEmpty()) drawMessage(canvas, area, top, area.bottom - 12 * u, u)
+                else animating = drawLyrics(canvas, area, top, area.bottom - 12 * u, u, dt, centered = false) || animating
+            } else if (externalArtworkPanel || isWide(area, u)) {
                 // Lyrics get the left 70% at full height; song, art and controls the right 30%.
                 val panel = Rect(area.right - (area.width() * PANEL_FRACTION).toInt(), area.top, area.right, area.bottom)
                 val lyricsArea = Rect(area.left, area.top, panel.left, area.bottom)
-                drawPanel(canvas, panel, u)
+                if (!externalArtworkPanel) drawPanel(canvas, panel, u)
                 val top = drawWarning(canvas, lyricsArea, u, lyricsArea.top + 14 * u)
                 val footer = if (syncMode) drawSyncFooter(canvas, lyricsArea, u, dt) else drawFooter(canvas, lyricsArea, u, dt, compact = true)
                 animating = footer.animating || animating
@@ -697,6 +765,10 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
                 } else {
                     drawLyrics(canvas, area, headerBottom, footer.top, u, dt, centered = true) || animating
                 }
+            }
+            if (!externalArtworkPanel) {
+                drawFullscreenButton(canvas, area, u)
+                if (lyricsOnly && fullscreenTransportVisible) drawFullscreenTransport(canvas, area, u)
             }
         } catch (e: Exception) {
             // A drawing bug must not crash the app: Android Auto hides a car app that keeps
@@ -730,11 +802,52 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
      * starts ~88px down) although the strip only sits in the top-right corner. Reclaim that row;
      * [drawHeader] keeps clear of the corner. In split screen the visible area is the panel, so use it.
      */
+    private fun drawFullscreenTransport(canvas: Canvas, area: Rect, u: Float) {
+        // The reserved top strip contains no lyric hit targets, so revealing this cannot
+        // place a transport control over the line being touched.
+        val rect = RectF(area.right - 112 * u, area.top + 8 * u, area.right - 64 * u, area.top + 56 * u)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xAA151515.toInt() }
+        canvas.drawRoundRect(rect, 24 * u, 24 * u, paint)
+        val playing = playback.wantsToPlay || loading
+        drawSymbol(canvas, if (playing) Symbols.pause else Symbols.play, rect.centerX(), rect.centerY(), 24 * u, Color.WHITE)
+        controlBounds[Control.PLAY_PAUSE] = rect
+    }
+
+    private fun drawFullscreenButton(canvas: Canvas, area: Rect, u: Float) {
+        val rect = RectF(area.right - 56 * u, area.top + 8 * u, area.right - 8 * u, area.top + 56 * u)
+        fullscreenBounds = rect
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55151515 }
+        canvas.drawRoundRect(rect, 24 * u, 24 * u, paint)
+        paint.color = Color.WHITE
+        paint.strokeWidth = 1.8f * u
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.style = Paint.Style.STROKE
+        val l = rect.centerX() - 9 * u
+        val t = rect.centerY() - 9 * u
+        val r = rect.centerX() + 9 * u
+        val b = rect.centerY() + 9 * u
+        val d = 5 * u
+        val path = Path()
+        if (lyricsOnly) {
+            path.moveTo(l, t + d); path.lineTo(l + d, t + d); path.lineTo(l + d, t)
+            path.moveTo(r, t + d); path.lineTo(r - d, t + d); path.lineTo(r - d, t)
+            path.moveTo(l, b - d); path.lineTo(l + d, b - d); path.lineTo(l + d, b)
+            path.moveTo(r, b - d); path.lineTo(r - d, b - d); path.lineTo(r - d, b)
+        } else {
+            path.moveTo(l + d, t); path.lineTo(l, t); path.lineTo(l, t + d)
+            path.moveTo(r - d, t); path.lineTo(r, t); path.lineTo(r, t + d)
+            path.moveTo(l, b - d); path.lineTo(l, b); path.lineTo(l + d, b)
+            path.moveTo(r, b - d); path.lineTo(r, b); path.lineTo(r - d, b)
+        }
+        canvas.drawPath(path, paint)
+    }
+
     private fun layoutArea(): Rect {
         val full = Rect(0, 0, surfaceWidth, surfaceHeight)
         val visible = visibleArea?.takeUnless { it.isEmpty } ?: return full
         val isFullScreen = visible.width() >= surfaceWidth * 0.85f
-        return if (isFullScreen) Rect(visible.left, 0, visible.right, visible.bottom) else visible
+        return if (isFullScreen && !externalArtworkPanel) Rect(visible.left, 0, visible.right, visible.bottom) else visible
     }
 
     // ---- Drawing: background -----------------------------------------------------------------
@@ -752,6 +865,12 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
      * and stretched to the screen. Layers always cover the buffer at any angle, so no edges show.
      */
     private fun drawMovingBackdrop(canvas: Canvas, previousAlpha: Float, recompose: Boolean) {
+        if (canvas.isHardwareAccelerated) {
+            // Phone: composite the small, blurred textures on the GPU. Avoid stretching a
+            // software bitmap to screen size and uploading it while native settings scroll.
+            composeDrift(canvas, previousAlpha, surfaceWidth, surfaceHeight)
+            return
+        }
         val bw = max(1, surfaceWidth / DRIFT_DOWNSCALE)
         val bh = max(1, surfaceHeight / DRIFT_DOWNSCALE)
         var fresh = false
@@ -818,6 +937,15 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         if (movingBackground && (backdrop != null || previousBackdrop != null)) {
             if (recompose) advanceDrift(frameNanos)
             drawMovingBackdrop(canvas, previousAlpha, recompose)
+            if (backdropFade >= 1f) previousBackdrop = null
+            return animating
+        }
+        if (canvas.isHardwareAccelerated) {
+            canvas.drawColor(ColorUtils.blendARGB(accent, Color.BLACK, 0.75f))
+            previousBackdrop?.let { drawCover(canvas, it, previousAlpha) }
+            backdrop?.let { drawCover(canvas, it, backdropFade) }
+            scrimKey = scrimFor(surfaceHeight, scrimPaint, scrimKey).second
+            canvas.drawRect(0f, 0f, w, h, scrimPaint)
             if (backdropFade >= 1f) previousBackdrop = null
             return animating
         }
@@ -925,16 +1053,6 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
             artistPaint.alpha = 185
             canvas.drawText(a, x, y, artistPaint)
         }
-        val btn = 36 * u
-        val bx = x + textWidth + gap + btn / 2
-        val by = top + blockHeight / 2
-        fillPaint.shader = null
-        fillPaint.color = Color.WHITE
-        fillPaint.alpha = if (pressed == Control.VIDEO && pressAmount > 0f) 95 else 42
-        canvas.drawCircle(bx, by, btn / 2, fillPaint)
-        drawVideoMark(canvas, bx, by, btn * 0.5f, u)
-        val half = max(btn / 2, 24 * u)
-        controlBounds[Control.VIDEO] = RectF(bx - half, by - half, bx + half, by + half)
         return top + blockHeight + 4 * u
     }
 
@@ -1092,9 +1210,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
         val titleH = titlePaint.descent() - titlePaint.ascent()
         val artistH = if (artist.isEmpty()) 0f else artistPaint.descent() - artistPaint.ascent()
         val textGap = 14 * u
-        val videoH = 34 * u
-        val videoGap = 12 * u
-        val videoBlock = if (title.isEmpty()) 0f else videoGap + videoH
+        val videoBlock = 0f // Lyrics-only fork: no video action.
         var art = min(innerW, panel.height() - 2 * pad - titleH - artistH - textGap - videoBlock)
         if (thumbShader == null || art < 72 * u) art = 0f
         val colW = if (art > 0f) art else innerW
@@ -1119,44 +1235,8 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
             artistPaint.alpha = 200
             canvas.drawText(TextUtils.ellipsize(artist, artistPaint, colW, TextUtils.TruncateAt.END).toString(), colL, y + titleH - artistPaint.ascent(), artistPaint)
         }
-        if (videoBlock > 0f) {
-            val top = y + titleH + artistH + videoGap
-            pillPaint.textSize = 14 * u
-            val label = res.getString(R.string.watch_video)
-            val w = min(colW, pillPaint.measureText(label) + videoH * 1.6f)
-            drawVideoPill(canvas, RectF(colL, top, colL + w, top + videoH), label, u)
-        }
     }
 
-    /**
-     * A small video screen (rounded outline with a play mark inside), so the video button can't be
-     * mistaken for the music's play/pause.
-     */
-    private fun drawVideoMark(canvas: Canvas, cx: Float, cy: Float, width: Float, u: Float) {
-        val h = width * 0.72f
-        strokePaint.color = Color.WHITE
-        strokePaint.alpha = 255
-        strokePaint.strokeWidth = 2f * u
-        canvas.drawRoundRect(cx - width / 2, cy - h / 2, cx + width / 2, cy + h / 2, h * 0.28f, h * 0.28f, strokePaint)
-        drawSymbol(canvas, Symbols.play, cx + width * 0.03f, cy, h * 0.62f, Color.WHITE)
-    }
-
-    /** "Watch video" pill: a play mark and a label; opens a YouTube search for this song. */
-    private fun drawVideoPill(canvas: Canvas, rect: RectF, label: String, u: Float) {
-        drawPill(canvas, rect, "", Control.VIDEO, filled = false)
-        val mark = rect.height() * 0.5f
-        val mx = rect.left + rect.height() * 0.66f
-        drawVideoMark(canvas, mx, rect.centerY(), mark, u)
-        pillPaint.color = Color.WHITE
-        pillPaint.alpha = 255
-        val baseline = rect.centerY() - (pillPaint.ascent() + pillPaint.descent()) / 2
-        canvas.drawText(label, mx + mark * 0.75f, baseline, pillPaint)
-        // At least 48dp tall to tap, whatever is drawn.
-        val extra = max(0f, (48 * u - rect.height()) / 2)
-        controlBounds[Control.VIDEO] = RectF(rect).apply { inset(-6f, -extra) }
-    }
-
-    /** Previous / play-pause pill / next, centred at ([cx], [cy]); registers their tap areas. */
     private fun drawTransport(canvas: Canvas, cx: Float, cy: Float, u: Float, playSize: Float, sideSize: Float, spacing: Float) {
         fun pressScale(c: Control) = if (pressed == c) 1f - 0.14f * pressAmount else 1f
         val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
@@ -1412,7 +1492,7 @@ class LyricsRenderer(context: Context) : SurfaceCallback {
 
     /** Returns true while anything is still easing. */
     private fun drawLyrics(canvas: Canvas, area: Rect, top: Float, bottom: Float, u: Float, dt: Float, centered: Boolean): Boolean {
-        val lineSize = LINE_DP * u * textScale
+        val lineSize = LINE_DP * u * textScale * if (lyricsOnly) 1.4f else 1f
         val sidePad = if (centered) 40 * u else 32 * u
         val width = (if (centered) min(area.width() - 2 * sidePad, 720 * u) else area.width() - 2 * sidePad).toInt().coerceAtLeast(1)
         ensureLayouts(width, lineSize, centered)

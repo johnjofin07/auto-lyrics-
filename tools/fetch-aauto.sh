@@ -1,9 +1,12 @@
 #!/bin/sh
-# Fetches the unreleased Android Auto SDK (aauto.aar) used for the legacy projection entry.
-# It isn't open source, so it's kept out of git; this pulls the copy Fermata Auto ships.
-set -e
+# Pinned binary dependency; checksum verifies identity, not security or licensing.
+set -eu
 cd "$(dirname "$0")/.."
 mkdir -p app/libs
-curl -fL -o app/libs/aauto.aar \
-  https://github.com/AndreyPavlenko/Fermata/raw/master/fermata/lib/auto/aauto.aar
-echo "Saved app/libs/aauto.aar"
+asset=$(mktemp)
+trap 'rm -f "$asset"' EXIT
+curl -fL --retry 2 -o "$asset" https://raw.githubusercontent.com/AndreyPavlenko/Fermata/e9a0328a5200521802d734a098b8758a7b9ad784/fermata/lib/auto/aauto.aar
+expected=99337c3b591ac9670c12b508da38886aedba61dd494f39f5f166f02580ec584b
+actual=$(shasum -a 256 "$asset" | cut -d ' ' -f 1)
+[ "$actual" = "$expected" ] || { echo "SDK checksum mismatch" >&2; exit 1; }
+cp "$asset" app/libs/aauto.aar

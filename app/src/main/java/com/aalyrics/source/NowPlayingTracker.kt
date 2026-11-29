@@ -66,19 +66,11 @@ object NowPlayingTracker {
         val loading: Boolean = false,
     )
 
-    /** Picked first when several apps have a session. Add your player's package here. */
-    private val PREFERRED_PACKAGES = listOf(
-        "com.google.android.apps.youtube.music",
-        "app.revanced.android.apps.youtube.music",
-        "app.morphe.android.apps.youtube.music",
-    )
-
     private val _state = MutableStateFlow(Source())
     val state: StateFlow<Source> = _state.asStateFlow()
 
     private val main = Handler(Looper.getMainLooper())
     private var manager: MediaSessionManager? = null
-    private var ownPackage = ""
     private val watched = mutableMapOf<String, Pair<MediaController, MediaController.Callback>>()
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { watch(it.orEmpty()) }
 
@@ -94,6 +86,14 @@ object NowPlayingTracker {
     private val loadingTimeout = Runnable { reselect() }
     private const val LOADING_TIMEOUT_MS = 30_000L
     private const val USER_ACTION_WINDOW_MS = 3_000L
+
+    /** A deliberate lyric tap selects a position and starts/resumes the tracked player. */
+    @MainThread
+    fun playLyricAt(positionMs: Long) {
+        val controls = state.value.controller?.transportControls ?: return
+        controls.seekTo(positionMs)
+        controls.play()
+    }
 
     /** The user pressed pause in 7x Lyrics: a pause, not loading. */
     @MainThread
@@ -147,7 +147,6 @@ object NowPlayingTracker {
         val app = context.applicationContext
         val m = app.getSystemService(MediaSessionManager::class.java)
         val component = ComponentName(app, MediaListenerService::class.java)
-        ownPackage = app.packageName
         try {
             m.addOnActiveSessionsChangedListener(sessionsListener, component, main)
             manager = m
@@ -169,7 +168,7 @@ object NowPlayingTracker {
     }
 
     private fun watch(controllers: List<MediaController>) {
-        val current = controllers.filter { it.packageName != ownPackage }.associateBy { it.sessionToken.toString() }
+        val current = controllers.filter { PlayerPrivacy.allows(it.packageName) }.associateBy { it.sessionToken.toString() }
         (watched.keys - current.keys).forEach { key -> watched.remove(key)?.let { (c, cb) -> c.unregisterCallback(cb) } }
         for ((key, c) in current) {
             if (key in watched) continue
@@ -190,12 +189,11 @@ object NowPlayingTracker {
 
     private fun reselect() {
         val all = watched.values.map { it.first }
-        fun rank(c: MediaController) = PREFERRED_PACKAGES.indexOf(c.packageName).let { if (it < 0) Int.MAX_VALUE else it }
         val selectedPkg = _state.value.controller?.packageName
         val playing = all.filter { it.playbackState.wantsToPlay }
-        val chosen = playing.minByOrNull(::rank)
+        val chosen = playing.firstOrNull()
             ?: all.firstOrNull { it.packageName == selectedPkg }
-            ?: all.minByOrNull(::rank)
+            ?: all.firstOrNull()
         _state.value = Source(
             listening = manager != null,
             controller = chosen,

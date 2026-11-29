@@ -1,6 +1,7 @@
 package com.aalyrics.lyrics
 
 import android.content.Context
+import com.aalyrics.AppSettings
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,6 +50,14 @@ class LyricsRepository(
 
     suspend fun find(title: String, artist: String, durationMs: Long): Lyrics = withContext(Dispatchers.IO) {
         userLyrics(title, artist)?.let { Log.d(TAG, "user lyrics"); return@withContext it }
+        if (!AppSettings.onlineLyrics.value) {
+            val yt = readYouTubeCache(title, artist)
+            if (yt != null && yt != Lyrics.NotFound) return@withContext yt
+            val cached = readCache(cacheFile(title, artist)) as? Cached.Hit
+            best(cached?.candidates.orEmpty(), durationMs.takeIf { it > 0 }?.div(1000.0))
+                ?.let { return@withContext it.toLyrics() }
+            return@withContext readLyricsTranslateCache(title, artist)?.let { Lyrics.Plain(it) } ?: Lyrics.NotFound
+        }
         var offline: IOException? = null
         val fromYouTube = try { youTubeLyrics(title, artist, durationMs) } catch (e: IOException) { offline = e; null }
         if (fromYouTube is Lyrics.Synced) { Log.d(TAG, "YouTube Music synced"); return@withContext fromYouTube }
@@ -120,6 +129,7 @@ class LyricsRepository(
 
     /** Text from a LyricsTranslate song link the user pasted in the editor (and caches it). */
     fun lyricsTranslateFromLink(title: String, artist: String, url: String): String? {
+        if (!AppSettings.onlineLyrics.value) return null
         val text = lyricsTranslate.fromUrl(url) ?: return null
         lyricsTranslateFile(title, artist).writeText(JSONObject().put("plain", text).toString())
         return text

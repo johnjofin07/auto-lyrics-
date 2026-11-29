@@ -68,6 +68,7 @@ private class LyricsSession : Session() {
             }
         }
         renderer.onSeek = { positionMs -> NowPlayingTracker.state.value.controller?.transportControls?.seekTo(positionMs) }
+        renderer.onLyricSeek = NowPlayingTracker::playLyricAt
         renderer.onSurfaceLost = {
             val appManager = carContext.getCarService(AppManager::class.java)
             appManager.setSurfaceCallback(null)

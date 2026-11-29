@@ -15,11 +15,29 @@ object AppSettings {
     /** Estimated word-by-word sweep on the current line. Off by default. */
     val karaoke: StateFlow<Boolean> = _karaoke.asStateFlow()
 
+    private val _onlineLyrics = MutableStateFlow(false)
+    val onlineLyrics: StateFlow<Boolean> = _onlineLyrics.asStateFlow()
+
+    fun setOnlineLyrics(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean("online_lyrics", enabled) }
+        _onlineLyrics.value = enabled
+    }
+
+    private val _englishLetters = MutableStateFlow(true)
+    val englishLetters: StateFlow<Boolean> = _englishLetters.asStateFlow()
+
+    fun setEnglishLetters(context: Context, enabled: Boolean) {
+        prefs(context).edit { putBoolean("english_letters", enabled) }
+        _englishLetters.value = enabled
+    }
+
     private var loaded = false
 
     fun load(context: Context) {
         if (loaded) return
         loaded = true
+        _englishLetters.value = prefs(context).getBoolean("english_letters", true)
+        _onlineLyrics.value = prefs(context).getBoolean("online_lyrics", false)
         _karaoke.value = prefs(context).getBoolean(KEY_KARAOKE, false)
     }
 

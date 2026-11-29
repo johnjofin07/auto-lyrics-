@@ -6,3 +6,10 @@ local.properties
 .DS_Store
 app/libs/aauto.aar
 brag-output*/
+artifacts/
+*.jks
+*.keystore
+.kotlin/
+*.p12
+*.pfx
+*.idsig
